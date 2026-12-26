@@ -3,6 +3,7 @@ import time
 from pathlib import Path
 
 from app.config import settings
+from app.database import get_db
 from app.services.ingestion import ingest_media_file
 from app.services.media_processor import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from app.services.telegram_client import telegram_service
@@ -29,10 +30,46 @@ class FolderWatcherService:
         self._task: asyncio.Task | None = None
         self._running = False
         self._seen_files: dict[str, tuple[int, float]] = {}
+        self.inbox_dir: Path = settings.sync_inbox_dir
         self.last_scan_at: str | None = None
         self.total_synced: int = 0
         self.last_error: str | None = None
         self._scan_lock = asyncio.Lock()
+
+    async def load_persisted_folder(self) -> None:
+        """Load custom sync folder from SQLite app_settings if configured."""
+        try:
+            async with get_db() as db:
+                cur = await db.execute(
+                    "SELECT value FROM app_settings WHERE key = 'sync_inbox_dir'"
+                )
+                row = await cur.fetchone()
+            if row and row["value"]:
+                self.inbox_dir = Path(row["value"])
+        except Exception:
+            pass
+
+    async def set_inbox_dir(self, folder_path: str) -> Path:
+        """Validate, persist, and switch the watched sync folder."""
+        target = Path(folder_path.strip()).expanduser()
+        if not target.exists():
+            target.mkdir(parents=True, exist_ok=True)
+        if not target.is_dir():
+            raise ValueError("Path is not a directory.")
+
+        resolved = target.resolve()
+        async with get_db() as db:
+            await db.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('sync_inbox_dir', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(resolved),),
+            )
+            await db.commit()
+
+        self.inbox_dir = resolved
+        self._seen_files.clear()
+        self.last_error = None
+        return resolved
 
     def start(self) -> None:
         if not settings.sync_enabled or self._task is not None:
@@ -59,8 +96,9 @@ class FolderWatcherService:
             await asyncio.sleep(settings.sync_poll_interval_sec)
 
     async def scan_once(self) -> dict[str, int]:
-        """Scan sync_inbox_dir once and ingest any newly stabilized media files."""
+        """Scan inbox_dir once and ingest any newly stabilized media files."""
         settings.ensure_dirs()
+        self.inbox_dir.mkdir(parents=True, exist_ok=True)
         stats = {"uploaded": 0, "duplicate": 0, "skipped": 0, "errors": 0}
 
         if self._scan_lock.locked():
@@ -74,7 +112,7 @@ class FolderWatcherService:
             now = time.time()
             self.last_scan_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
 
-            for path in settings.sync_inbox_dir.rglob("*"):
+            for path in self.inbox_dir.rglob("*"):
                 if not path.is_file() or _is_syncthing_temp(path):
                     continue
                 if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
@@ -116,7 +154,7 @@ class FolderWatcherService:
         return {
             "enabled": settings.sync_enabled,
             "running": self._running,
-            "inbox_dir": str(settings.sync_inbox_dir.resolve()),
+            "inbox_dir": str(self.inbox_dir.resolve()),
             "poll_interval_sec": settings.sync_poll_interval_sec,
             "delete_after_upload": settings.sync_delete_after_upload,
             "last_scan_at": self.last_scan_at,

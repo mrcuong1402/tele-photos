@@ -15,6 +15,7 @@ async def lifespan(app: FastAPI):
     settings.ensure_dirs()
     await init_db()
     await telegram_service.connect_if_configured()
+    await folder_watcher.load_persisted_folder()
     folder_watcher.start()
     yield
     await folder_watcher.stop()

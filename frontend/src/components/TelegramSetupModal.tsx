@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Cloud, Database, FolderSync, Loader2, Plus, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { CheckCircle2, Cloud, Database, Folder, FolderOpen, FolderSync, Loader2, Plus, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { api } from "@/lib/api";
 import type { SyncStatus, TelegramAuthStatus, TelegramChannel } from "@/types/gallery";
 
@@ -24,13 +24,26 @@ export function TelegramSetupModal({ open, onClose, status, onUpdated }: Props) 
   const [channels, setChannels] = useState<TelegramChannel[]>([]);
   const [newChannelTitle, setNewChannelTitle] = useState("TelePhotos Vault");
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const [syncFolderInput, setSyncFolderInput] = useState("");
+  const [browsing, setBrowsing] = useState(false);
+  const [browseData, setBrowseData] = useState<{
+    current: string;
+    parent: string | null;
+    folders: { name: string; path: string }[];
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      api.getSyncStatus().then(setSyncStatus).catch(() => {});
+      api
+        .getSyncStatus()
+        .then((s) => {
+          setSyncStatus(s);
+          setSyncFolderInput(s.inbox_dir);
+        })
+        .catch(() => {});
     }
     if (open && status?.authorized) {
       loadChannels();
@@ -155,13 +168,43 @@ export function TelegramSetupModal({ open, onClose, status, onUpdated }: Props) 
       const res = await api.triggerSyncScan();
       setSyncStatus(res.status);
       setMsg(
-        `Đã quét sync_inbox: ${res.stats.uploaded} mới, ${res.stats.duplicate} trùng lặp.`
+        `Đã quét thư mục sync: ${res.stats.uploaded} mới, ${res.stats.duplicate} trùng lặp.`
       );
       onUpdated();
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : "Quét sync thất bại");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleSaveSyncFolder(pathOverride?: string) {
+    const target = (pathOverride ?? syncFolderInput).trim();
+    if (!target) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await api.setSyncFolder(target);
+      setSyncStatus(res.status);
+      setSyncFolderInput(res.inbox_dir);
+      setBrowsing(false);
+      setMsg(`Đã đổi thư mục sync sang: ${res.inbox_dir}`);
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : "Không thể đổi thư mục sync");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBrowse(path?: string) {
+    setErr(null);
+    try {
+      const data = await api.browseFolders(path);
+      setBrowseData(data);
+      setBrowsing(true);
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : "Không đọc được thư mục");
     }
   }
 
@@ -384,11 +427,88 @@ export function TelegramSetupModal({ open, onClose, status, onUpdated }: Props) 
               </span>
             </div>
             <p className="text-xs text-zinc-400">
-              Đồng bộ thư mục <code className="text-zinc-200">DCIM/Camera</code> trên Android vào thư mục dưới đây bằng Syncthing (Send Only) — ảnh mới sẽ tự động lên Telegram:
+              Chọn thư mục trên máy để theo dõi — đồng bộ thư mục <code className="text-zinc-200">DCIM/Camera</code> trên Android vào đây bằng Syncthing (Send Only), ảnh mới sẽ tự động lên Telegram:
             </p>
-            <div className="rounded-lg bg-black/40 px-3 py-2 text-xs font-mono text-sky-300 break-all border border-white/5">
-              {syncStatus.inbox_dir}
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={syncFolderInput}
+                onChange={(e) => setSyncFolderInput(e.target.value)}
+                placeholder="Đường dẫn thư mục sync..."
+                className="flex-1 min-w-0 rounded-lg border border-white/10 bg-black/40 px-3 py-1.5 text-xs font-mono text-sky-300 focus:border-sky-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => handleBrowse(syncFolderInput || undefined)}
+                disabled={busy}
+                className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-white/15 disabled:opacity-50"
+                title="Duyệt thư mục"
+              >
+                <FolderOpen className="h-3.5 w-3.5" /> Chọn
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveSyncFolder()}
+                disabled={busy || !syncFolderInput.trim()}
+                className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                Lưu
+              </button>
             </div>
+
+            {browsing && browseData && (
+              <div className="rounded-lg border border-white/10 bg-[#0d1015] p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-mono text-zinc-300 truncate">
+                    {browseData.current || "Danh sách ổ đĩa"}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {browseData.parent !== null && (
+                      <button
+                        type="button"
+                        onClick={() => handleBrowse(browseData.parent || undefined)}
+                        className="rounded bg-white/10 px-2 py-1 text-[11px] text-zinc-200 hover:bg-white/15"
+                      >
+                        .. Lên
+                      </button>
+                    )}
+                    {browseData.current && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveSyncFolder(browseData.current)}
+                        className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                      >
+                        Chọn thư mục này
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setBrowsing(false)}
+                      className="rounded px-1.5 py-1 text-[11px] text-zinc-400 hover:text-white"
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-36 overflow-y-auto space-y-0.5">
+                  {browseData.folders.length === 0 ? (
+                    <div className="py-2 text-center text-xs text-zinc-500">Không có thư mục con</div>
+                  ) : (
+                    browseData.folders.map((f) => (
+                      <button
+                        key={f.path}
+                        type="button"
+                        onClick={() => handleBrowse(f.path)}
+                        className="w-full flex items-center gap-2 rounded px-2 py-1 text-left text-xs text-zinc-200 hover:bg-white/10"
+                      >
+                        <Folder className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                        <span className="truncate">{f.name}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
             <div className="flex items-center justify-between pt-1">
               <span className="text-[11px] text-zinc-500">
                 Quét mỗi {syncStatus.poll_interval_sec}s

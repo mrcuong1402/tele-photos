@@ -14,7 +14,11 @@ from app.main import app
 
 @pytest_asyncio.fixture
 async def test_env(tmp_path: Path, monkeypatch):
+    from app.services.folder_watcher import folder_watcher
+
     monkeypatch.setattr(settings, "data_dir", tmp_path)
+    monkeypatch.setattr(folder_watcher, "inbox_dir", settings.sync_inbox_dir)
+    folder_watcher._seen_files.clear()
     settings.ensure_dirs()
     await init_db(str(settings.db_path))
     yield tmp_path
@@ -151,3 +155,18 @@ async def test_folder_watcher_ignores_tmp_and_ingests_photo(test_env):
             media_list = await ac.get("/api/media")
             assert media_list.json()["total"] == 1
             assert media_list.json()["items"][0]["filename"] == "IMG_20261226.jpg"
+
+
+@pytest.mark.asyncio
+async def test_custom_sync_folder_and_browse(test_env):
+    custom_dir = test_env / "custom_camera_sync"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        res = await ac.post("/api/sync/folder", json={"folder_path": str(custom_dir)})
+        assert res.status_code == 200
+        assert Path(res.json()["inbox_dir"]) == custom_dir.resolve()
+        assert custom_dir.exists()
+
+        browse_res = await ac.get("/api/sync/browse", params={"path": str(test_env)})
+        assert browse_res.status_code == 200
+        names = [f["name"] for f in browse_res.json()["folders"]]
+        assert "custom_camera_sync" in names

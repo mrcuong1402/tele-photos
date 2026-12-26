@@ -137,6 +137,22 @@ export const api = {
 
   getSyncStatus: () => apiFetch<SyncStatus>("/api/sync/status"),
 
+  setSyncFolder: (folder_path: string) =>
+    apiFetch<{ ok: boolean; inbox_dir: string; status: SyncStatus }>("/api/sync/folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder_path }),
+    }),
+
+  browseFolders: (path?: string) => {
+    const q = path != null ? `?path=${encodeURIComponent(path)}` : "";
+    return apiFetch<{
+      current: string;
+      parent: string | null;
+      folders: { name: string; path: string }[];
+    }>(`/api/sync/browse${q}`);
+  },
+
   triggerSyncScan: () =>
     apiFetch<{
       ok: boolean;
